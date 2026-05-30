@@ -1,0 +1,60 @@
+{
+  "manifest_version": 3,
+  "name": "DealGhost",
+  "version": "1.0.0",
+  "description": "Automatically finds better prices, coupons, and cashback on everything you shop.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "activeTab",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://www.amazon.com/*",
+    "https://www.amazon.co.uk/*",
+    "https://www.amazon.de/*",
+    "https://www.walmart.com/*",
+    "https://www.ebay.com/*",
+    "https://www.aliexpress.com/*",
+    "https://www.noon.com/*",
+    "https://*.firebasefunctions.net/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.amazon.com/dp/*",
+        "https://www.amazon.com/gp/product/*",
+        "https://www.walmart.com/ip/*",
+        "https://www.ebay.com/itm/*",
+        "https://www.aliexpress.com/item/*",
+        "https://www.noon.com/*/p/*"
+      ],
+      "js": ["content/content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://www.amazon.com/gp/buy/*",
+        "https://www.amazon.com/checkout/*",
+        "https://www.walmart.com/checkout/*",
+        "https://www.ebay.com/buy/*"
+      ],
+      "js": ["content/checkout.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png"
+    }
+  }
+}

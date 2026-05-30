@@ -1,0 +1,7 @@
+node_modules/
+.firebase/
+.env
+*.log
+.DS_Store
+service-account.json
+.scraper-logs/
