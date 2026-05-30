@@ -1,54 +1,76 @@
 const axios = require('axios');
-const crypto = require('crypto');
+const cheerio = require('cheerio');
 
-const WALMART_CONSUMER_ID = process.env.WALMART_CONSUMER_ID;
-const WALMART_PRIVATE_KEY = process.env.WALMART_PRIVATE_KEY;
-const WALMART_AFFILIATE_ID = process.env.WALMART_AFFILIATE_ID;
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0',
+];
 
 async function getWalmartPrice(title) {
   if (!title) return null;
 
-  try {
-    const timestamp = Date.now().toString();
-    const signature = signWalmartRequest(timestamp);
+  for (const ua of USER_AGENTS) {
+    try {
+      const response = await axios.get('https://www.walmart.com/search', {
+        params: { q: title.substring(0, 80) },
+        headers: {
+          'User-Agent': ua,
+          'Accept': 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        timeout: 15000,
+      });
 
-    const response = await axios.get('https://developer.api.walmart.com/api-proxy/service/affil/product/v2/search', {
-      params: {
-        query: title.substring(0, 80),
-        numItems: 3,
-        responseGroup: 'base'
-      },
-      headers: {
-        'WM_SEC.KEY_VERSION': '1',
-        'WM_CONSUMER.ID': WALMART_CONSUMER_ID,
-        'WM_CONSUMER.INTIMESTAMP': timestamp,
-        'WM_SEC.AUTH_SIGNATURE': signature,
-        'WM_SVC.NAME': 'Walmart Marketplace',
-        'WM_QOS.CORRELATION_ID': crypto.randomUUID()
-      }
-    });
+      const $ = cheerio.load(response.data);
+      let bestResult = null;
 
-    const items = response.data?.items;
-    if (!items || items.length === 0) return null;
+      const items = $('[data-testid="item"], [class*="search-result"], div[data-item-id]');
+      if (!items.length) return null;
 
-    const item = items[0];
-    return {
-      site: 'walmart',
-      price: item.salePrice || item.msrp,
-      title: item.name,
-      url: item.productUrl,
-      affiliateUrl: false
-    };
-  } catch (error) {
-    console.error('Walmart API error:', error.message);
-    return null;
+      items.each((_, el) => {
+        const $el = $(el);
+
+        const titleEl = $el.find('[data-automation-id="product-title"], [class*="product-title"], [itemprop="name"], h2, [class*="title"] a, a[link-identifier="item-title"]').first().text().trim()
+          || $el.find('a[class*="product-title"], a[class*="itemTitle"]').first().text().trim();
+        if (!titleEl) return;
+
+        const link = $el.find('a').first().attr('href') || '';
+        const fullUrl = link.startsWith('http') ? link : `https://www.walmart.com${link}`;
+
+        let price = 0;
+        const priceEl = $el.find('[itemprop="price"], [data-automation-id="product-price"], [class*="price-main"], span[class*="price"]').first();
+        if (priceEl.length) {
+          const content = priceEl.attr('content') || priceEl.text();
+          const match = content.replace(',', '').match(/[\d.]+/);
+          if (match) price = parseFloat(match[0]);
+        }
+
+        if (!price) {
+          const dollarEl = $el.find('[class*="dollar"], [class*="price-char"]').first();
+          const centEl = $el.find('[class*="cent"]').first();
+          if (dollarEl.length) {
+            price = parseFloat(dollarEl.text().replace(/[^\d]/g, ''));
+            if (centEl.length) price += parseFloat(centEl.text().replace(/[^\d]/g, '')) / 100;
+          }
+        }
+
+        if (price <= 0 || price > 50000) return;
+
+        if (!bestResult || price < bestResult.price) {
+          bestResult = { site: 'walmart', price, title: titleEl, url: fullUrl, affiliateUrl: false };
+        }
+      });
+
+      return bestResult;
+    } catch (error) {
+      if (error.response?.status === 403 || error.response?.status === 429) continue;
+      console.error('Walmart scrape error:', error.message);
+      return null;
+    }
   }
-}
 
-function signWalmartRequest(timestamp) {
-  const message = `${WALMART_CONSUMER_ID}\n${timestamp}\n1\n`;
-  const privateKey = crypto.createPrivateKey(WALMART_PRIVATE_KEY);
-  return crypto.sign('sha256', Buffer.from(message), privateKey).toString('base64');
+  return null;
 }
 
 module.exports = { getWalmartPrice };

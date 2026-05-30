@@ -1,117 +1,77 @@
-const crypto = require('crypto');
 const axios = require('axios');
+const cheerio = require('cheerio');
 
-const AMAZON_ACCESS_KEY = process.env.AMAZON_ACCESS_KEY;
-const AMAZON_SECRET_KEY = process.env.AMAZON_SECRET_KEY;
-const AMAZON_PARTNER_TAG = process.env.AMAZON_PARTNER_TAG;
-const AMAZON_HOST = 'webservices.amazon.com';
-const AMAZON_REGION = 'us-east-1';
-
-async function searchAmazon(keyword) {
-  const payload = {
-    Keywords: keyword,
-    Resources: [
-      'Offers.Listings.Price',
-      'ItemInfo.Title',
-      'Images.Primary.Small'
-    ],
-    PartnerTag: AMAZON_PARTNER_TAG,
-    PartnerType: 'Associates',
-    Marketplace: 'www.amazon.com',
-    Operation: 'SearchItems'
-  };
-
-  const response = await signedAmazonRequest('SearchItems', payload);
-  const items = response?.data?.SearchResult?.Items;
-
-  if (!items || items.length === 0) return null;
-
-  const item = items[0];
-  const listing = item?.Offers?.Listings?.[0];
-  const price = listing?.Price?.Amount;
-
-  if (!price) return null;
-
-  return {
-    site: 'amazon',
-    price: parseFloat(price),
-    title: item?.ItemInfo?.Title?.DisplayValue,
-    url: generateAffiliateUrl('amazon', item.ASIN),
-    affiliateUrl: true
-  };
-}
-
-function generateAffiliateUrl(site, productId) {
-  if (site === 'amazon') {
-    return `https://www.amazon.com/dp/${productId}?tag=${AMAZON_PARTNER_TAG}`;
-  }
-  return null;
-}
-
-async function signedAmazonRequest(operation, payload) {
-  const timestamp = new Date().toISOString().replace(/[:-]|\.\d{3}/g, '');
-  const date = timestamp.substr(0, 8);
-
-  const headers = {
-    'content-encoding': 'amz-1.0',
-    'content-type': 'application/json; charset=utf-8',
-    'host': AMAZON_HOST,
-    'x-amz-date': timestamp,
-    'x-amz-target': `com.amazon.paapi5.v1.ProductAdvertisingAPIv1.${operation}`
-  };
-
-  const bodyString = JSON.stringify(payload);
-  const signature = signRequest(bodyString, headers, date, timestamp);
-
-  headers['Authorization'] = signature;
-
-  return axios.post(
-    `https://${AMAZON_HOST}/paapi5/${operation.toLowerCase()}`,
-    bodyString,
-    { headers }
-  );
-}
-
-function signRequest(body, headers, date, timestamp) {
-  const signedHeaders = Object.keys(headers).sort().join(';');
-  const canonicalHeaders = Object.entries(headers)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}:${v}\n`)
-    .join('');
-
-  const canonicalRequest = [
-    'POST',
-    '/paapi5/searchitems',
-    '',
-    canonicalHeaders,
-    signedHeaders,
-    crypto.createHash('sha256').update(body).digest('hex')
-  ].join('\n');
-
-  const credentialScope = `${date}/${AMAZON_REGION}/ProductAdvertisingAPI/aws4_request`;
-  const stringToSign = [
-    'AWS4-HMAC-SHA256',
-    timestamp,
-    credentialScope,
-    crypto.createHash('sha256').update(canonicalRequest).digest('hex')
-  ].join('\n');
-
-  const signingKey = getSigningKey(date);
-  const signature = crypto.createHmac('sha256', signingKey).update(stringToSign).digest('hex');
-
-  return `AWS4-HMAC-SHA256 Credential=${AMAZON_ACCESS_KEY}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`;
-}
-
-function getSigningKey(date) {
-  const kDate = crypto.createHmac('sha256', `AWS4${AMAZON_SECRET_KEY}`).update(date).digest();
-  const kRegion = crypto.createHmac('sha256', kDate).update(AMAZON_REGION).digest();
-  const kService = crypto.createHmac('sha256', kRegion).update('ProductAdvertisingAPI').digest();
-  return crypto.createHmac('sha256', kService).update('aws4_request').digest();
-}
+const USER_AGENTS = [
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:125.0) Gecko/20100101 Firefox/125.0',
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+];
 
 async function getAmazonPrice(title) {
   if (!title) return null;
-  return searchAmazon(title.substring(0, 100));
+
+  for (const ua of USER_AGENTS) {
+    try {
+      const response = await axios.get('https://www.amazon.com/s', {
+        params: { k: title.substring(0, 100), language: 'en_US' },
+        headers: {
+          'User-Agent': ua,
+          'Accept': 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9',
+        },
+        timeout: 15000,
+      });
+
+      const $ = cheerio.load(response.data);
+      let bestResult = null;
+
+      $('div[data-component-type="s-search-result"]').each((_, el) => {
+        const $el = $(el);
+        const asin = $el.attr('data-asin');
+        if (!asin || !asin.match(/^[A-Z0-9]{10}$/)) return;
+
+        const titleEl = $el.find('h2 a').text().trim() || $el.find('h2').attr('aria-label') || '';
+        if (!titleEl) return;
+
+        const link = $el.find('h2 a').attr('href') || '';
+        const fullUrl = link.startsWith('http') ? link : `https://www.amazon.com${link}`;
+
+        let price = 0;
+
+        const offscreen = $el.find('span.a-price:not(.a-text-price) span.a-offscreen').first();
+        if (offscreen.length) {
+          const match = offscreen.text().match(/[\d,]+\.?\d*/);
+          if (match) price = parseFloat(match[0].replace(',', ''));
+        }
+
+        if (!price) {
+          const whole = $el.find('span.a-price:not(.a-text-price) span.a-price-whole').first();
+          if (whole.length) {
+            price = parseFloat(whole.text().replace(/[^\d.]/g, ''));
+            const frac = $el.find('span.a-price:not(.a-text-price) span.a-price-fraction').first();
+            if (frac.length) {
+              price += parseFloat(frac.text().replace(/[^\d]/g, '')) / 100;
+            }
+          }
+        }
+
+        if (price <= 0 || price > 50000) return;
+
+        if (!bestResult || price < bestResult.price) {
+          bestResult = { site: 'amazon', price, title: titleEl, url: fullUrl, affiliateUrl: true };
+        }
+      });
+
+      return bestResult;
+    } catch (error) {
+      if (error.response?.status === 503) continue;
+      console.error('Amazon scrape error:', error.message);
+      return null;
+    }
+  }
+
+  return null;
 }
 
-module.exports = { getAmazonPrice, generateAffiliateUrl };
+module.exports = { getAmazonPrice };
