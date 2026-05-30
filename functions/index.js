@@ -5,8 +5,6 @@ const cors = require('cors')({ origin: true });
 admin.initializeApp();
 
 const { checkProductHandler } = require('./src/checkProduct');
-const { createCheckoutSession, handleWebhook } = require('./src/stripe');
-
 exports.checkProduct = onRequest(
   { region: 'us-central1', memory: '512MiB', timeoutSeconds: 15 },
   (req, res) => {
@@ -43,35 +41,57 @@ exports.getCoupons = onRequest(
   }
 );
 
-exports.stripeCheckout = onRequest(
-  { region: 'us-central1' },
-  async (req, res) => {
-    cors(req, res, async () => {
-      if (req.method !== 'POST') {
-        return res.status(405).json({ error: 'Method not allowed' });
-      }
-      try {
-        const url = await createCheckoutSession(req.body.userId, req.body.userEmail);
-        return res.json({ url });
-      } catch (error) {
-        console.error('stripeCheckout error:', error);
-        return res.status(500).json({ error: 'Failed to create checkout session' });
-      }
-    });
-  }
-);
+if (process.env.STRIPE_SECRET_KEY) {
+  const { createCheckoutSession, handleWebhook } = require('./src/stripe');
 
-exports.stripeWebhook = onRequest(
-  { region: 'us-central1', rawBody: true },
-  async (req, res) => {
-    cors(req, res, async () => {
-      try {
-        await handleWebhook(req);
-        return res.json({ received: true });
-      } catch (error) {
-        console.error('stripeWebhook error:', error);
-        return res.status(400).json({ error: error.message });
-      }
-    });
-  }
-);
+  exports.stripeCheckout = onRequest(
+    { region: 'us-central1' },
+    async (req, res) => {
+      cors(req, res, async () => {
+        if (req.method !== 'POST') {
+          return res.status(405).json({ error: 'Method not allowed' });
+        }
+        try {
+          const url = await createCheckoutSession(req.body.userId, req.body.userEmail);
+          return res.json({ url });
+        } catch (error) {
+          console.error('stripeCheckout error:', error);
+          return res.status(500).json({ error: 'Failed to create checkout session' });
+        }
+      });
+    }
+  );
+
+  exports.stripeWebhook = onRequest(
+    { region: 'us-central1', rawBody: true },
+    async (req, res) => {
+      cors(req, res, async () => {
+        try {
+          await handleWebhook(req);
+          return res.json({ received: true });
+        } catch (error) {
+          console.error('stripeWebhook error:', error);
+          return res.status(400).json({ error: error.message });
+        }
+      });
+    }
+  );
+} else {
+  exports.stripeCheckout = onRequest(
+    { region: 'us-central1' },
+    (req, res) => {
+      cors(req, res, () => {
+        res.status(501).json({ error: 'Stripe not configured. Set STRIPE_SECRET_KEY to enable.' });
+      });
+    }
+  );
+
+  exports.stripeWebhook = onRequest(
+    { region: 'us-central1' },
+    (req, res) => {
+      cors(req, res, () => {
+        res.status(501).json({ error: 'Stripe not configured.' });
+      });
+    }
+  );
+}
